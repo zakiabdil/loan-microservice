@@ -1,0 +1,239 @@
+networks:
+  app-network:
+    driver: bridge
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.1
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports: ["2181:2181"]
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc -z localhost 2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+  kafka:
+    image: confluentinc/cp-kafka:7.4.1
+    depends_on: [zookeeper]
+    hostname: kafka
+    container_name: kafka
+    environment:
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports: ["9092:9092"]
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  pg_loan_core:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${PG_LOAN_USER:-loan}
+      POSTGRES_PASSWORD: ${PG_LOAN_PASSWORD:-loanpass}
+      POSTGRES_DB: ${PG_LOAN_DB:-loan_core}
+    ports: ["5432:5432"]
+    volumes:
+      - pg_loan_core_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_LOAN_USER:-loan}"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  pg_kyc:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${PG_KYC_USER:-kyc}
+      POSTGRES_PASSWORD: ${PG_KYC_PASSWORD:-kycpass}
+      POSTGRES_DB: ${PG_KYC_DB:-kyc}
+    ports: ["5433:5432"]
+    volumes:
+      - pg_kyc_data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_KYC_USER:-kyc}"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # Application services
+  loan-core:
+    build:
+      context: .
+      dockerfile: services/loan-core/Dockerfile
+    depends_on: [kafka, pg_loan_core]
+    environment:
+      - SERVICE_NAME=loan-core
+      - PORT=3000
+      - KAFKA_BROKERS=kafka:9092
+      - PG_LOAN_HOST=pg_loan_core
+      - PG_LOAN_PORT=5432
+      - PG_LOAN_USER=${PG_LOAN_USER:-loan}
+      - PG_LOAN_PASSWORD=${PG_LOAN_PASSWORD:-loanpass}
+      - PG_LOAN_DB=${PG_LOAN_DB:-loan_core}
+    ports:
+      - "3001:3000"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  kyc:
+    build:
+      context: .
+      dockerfile: services/kyc/Dockerfile
+    depends_on: [kafka]
+    environment:
+      - SERVICE_NAME=kyc
+      - PORT=3000
+      - KAFKA_BROKERS=kafka:9092
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  credit:
+    build:
+      context: .
+      dockerfile: services/credit/Dockerfile
+    depends_on: [kafka]
+    environment:
+      - SERVICE_NAME=credit
+      - PORT=3000
+      - KAFKA_BROKERS=kafka:9092
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  risk:
+    build:
+      context: .
+      dockerfile: services/risk/Dockerfile
+    depends_on: [kafka]
+    environment:
+      - SERVICE_NAME=risk
+      - PORT=3000
+      - KAFKA_BROKERS=kafka:9092
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  blacklist:
+    build:
+      context: .
+      dockerfile: services/blacklist/Dockerfile
+    depends_on: [kafka]
+    environment:
+      - SERVICE_NAME=blacklist
+      - PORT=3000
+      - KAFKA_BROKERS=kafka:9092
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  audit: 
+    build:
+      context: .
+      dockerfile: services/audit/Dockerfile
+    depends_on: [kafka]
+    environment:
+      - SERVICE_NAME=audit
+      - PORT=3010
+      - KAFKA_BROKERS=kafka:9092
+      - AUDIT_DIR=/app/audit_logs
+    volumes:
+      - ./audit_logs:/app/audit_logs
+    ports:
+    - "3010:3010"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3010/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
+    depends_on:
+      loan-core:
+        condition: service_healthy
+      audit:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=api-gateway
+      - PORT=3000
+      - SERVICES_LOAN_CORE=http://loan-core:3000
+      - SERVICES_KYC=http://kyc:3000
+      - SERVICES_CREDIT=http://credit:3000
+      - SERVICES_RISK=http://risk:3000
+      - SERVICES_BLACKLIST=http://blacklist:3000
+      - SERVICES_AUDIT=http://audit:3010
+    ports:
+      - "3000:3000"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+volumes:
+  pg_loan_core_data:
+  pg_kyc_data:
+  
+ 
